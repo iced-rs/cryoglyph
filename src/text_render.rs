@@ -133,13 +133,7 @@ impl TextRenderer {
                                 match inner.try_allocate(width, height) {
                                     Some(a) => break a,
                                     None => {
-                                        if !atlas.grow(
-                                            device,
-                                            queue,
-                                            font_system,
-                                            cache,
-                                            content_type,
-                                        ) {
+                                        if !atlas.grow(device, queue, content_type) {
                                             return Err(PrepareError::AtlasFull);
                                         }
 
