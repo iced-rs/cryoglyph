@@ -1,4 +1,4 @@
-use crate::{Cache, CacheKey, GlyphDetails, text_render::ContentType};
+use crate::{Cache, CacheKey, Color, GlyphDetails, text_render::ContentType};
 use etagere::{Allocation, BucketedAtlasAllocator, size2};
 use lru::LruCache;
 use rustc_hash::FxHasher;
@@ -224,6 +224,7 @@ pub struct TextAtlas {
     pub(crate) mask_atlas: InnerAtlas,
     pub(crate) format: TextureFormat,
     pub(crate) color_mode: ColorMode,
+    pub(crate) stem_darkening: Option<fn(f32, Color) -> f32>,
 }
 
 impl TextAtlas {
@@ -265,7 +266,21 @@ impl TextAtlas {
             mask_atlas,
             format,
             color_mode,
+            stem_darkening: None,
         }
+    }
+
+    /// Sets the stem darkening of mask glyphs, given the font size in physical
+    /// pixels and the glyph color.
+    ///
+    /// Coverage grows by the returned amount times its gradient, so glyph
+    /// outlines grow by about half of it on hard edges and up to all of it
+    /// on soft ones. Mask glyphs are padded by one texel to make room.
+    ///
+    /// Stem darkening is off by default. Set it before preparing any text,
+    /// as glyphs already in the atlas keep their padding.
+    pub fn set_stem_darkening(&mut self, stem_darkening: Option<fn(f32, Color) -> f32>) {
+        self.stem_darkening = stem_darkening;
     }
 
     pub fn trim(&mut self) {
