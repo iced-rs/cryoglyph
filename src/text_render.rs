@@ -2,7 +2,7 @@ use crate::{
     ColorMode, FontSystem, GlyphDetails, GlyphToRender, GpuCacheStatus, PrepareError, RenderError,
     SwashCache, SwashContent, TextArea, TextAtlas, Viewport,
 };
-use std::{num::NonZeroU64, slice};
+use std::{borrow::Cow, num::NonZeroU64, slice};
 use wgpu::util::StagingBelt;
 use wgpu::{
     Buffer, BufferDescriptor, BufferUsages, COPY_BUFFER_ALIGNMENT, CommandEncoder,
@@ -120,10 +120,16 @@ impl TextRenderer {
                             }
                         };
 
-                        let width = image.placement.width as usize;
-                        let height = image.placement.height as usize;
+                        // Leave room for stem darkening to grow the outline
+                        let padding = usize::from(
+                            content_type == ContentType::Mask && atlas.stem_darkening.is_some(),
+                        );
 
-                        let should_rasterize = width > 0 && height > 0;
+                        let width = image.placement.width as usize + 2 * padding;
+                        let height = image.placement.height as usize + 2 * padding;
+
+                        let should_rasterize =
+                            image.placement.width > 0 && image.placement.height > 0;
 
                         let (gpu_cache, atlas_id, inner) = if should_rasterize {
                             let mut inner = atlas.inner_for_content_mut(content_type);
@@ -143,6 +149,41 @@ impl TextRenderer {
                             };
                             let atlas_min = allocation.rectangle.min;
 
+                            let data = if padding == 0 {
+                                Cow::Borrowed(&image.data)
+                            } else {
+                                let mut data = vec![0; width * height];
+
+                                // Subpixel masks become one channel, as in the mask atlas
+                                let channels = match image.content {
+                                    SwashContent::SubpixelMask => 4,
+                                    _ => 1,
+                                };
+
+                                for (row, line) in image
+                                    .data
+                                    .chunks_exact(image.placement.width as usize * channels)
+                                    .enumerate()
+                                {
+                                    let start = (row + padding) * width + padding;
+
+                                    for (texel, pixel) in
+                                        data[start..].iter_mut().zip(line.chunks_exact(channels))
+                                    {
+                                        *texel = match pixel {
+                                            [r, g, b, _] => {
+                                                ((u16::from(*r) + u16::from(*g) + u16::from(*b))
+                                                    / 3)
+                                                    as u8
+                                            }
+                                            _ => pixel[0],
+                                        };
+                                    }
+                                }
+
+                                Cow::Owned(data)
+                            };
+
                             queue.write_texture(
                                 TexelCopyTextureInfo {
                                     texture: &inner.texture,
@@ -154,7 +195,7 @@ impl TextRenderer {
                                     },
                                     aspect: TextureAspect::All,
                                 },
-                                &image.data,
+                                &data,
                                 TexelCopyBufferLayout {
                                     offset: 0,
                                     bytes_per_row: Some(width as u32 * inner.num_channels() as u32),
@@ -183,12 +224,12 @@ impl TextRenderer {
 
                         // Insert the glyph into the cache and return the details reference
                         inner.glyph_cache.get_or_insert(cache_key, || GlyphDetails {
-                            width: image.placement.width as u16,
-                            height: image.placement.height as u16,
+                            width: width as u16,
+                            height: height as u16,
                             gpu_cache,
                             atlas_id,
-                            top: image.placement.top as i16,
-                            left: image.placement.left as i16,
+                            top: (image.placement.top + padding as i32) as i16,
+                            left: (image.placement.left - padding as i32) as i16,
                             last_used: inner.generation,
                         })
                     };
@@ -197,10 +238,13 @@ impl TextRenderer {
                     let mut y = (run.line_y * text_area.scale).round() as i32 + physical_glyph.y
                         - details.top as i32;
 
-                    let (mut atlas_x, mut atlas_y, content_type) = match details.gpu_cache {
+                    let (glyph_x, glyph_y, content_type) = match details.gpu_cache {
                         GpuCacheStatus::InAtlas { x, y, content_type } => (x, y, content_type),
                         GpuCacheStatus::SkipRasterization => continue,
                     };
+
+                    let glyph_dim = [details.width, details.height];
+                    let (mut atlas_x, mut atlas_y) = (glyph_x, glyph_y);
 
                     let mut width = details.width as i32;
                     let mut height = details.height as i32;
@@ -265,6 +309,14 @@ impl TextRenderer {
                             } as u16,
                         ],
                         depth,
+                        darkening: match (content_type, atlas.stem_darkening) {
+                            (ContentType::Mask, Some(stem_darkening)) => {
+                                stem_darkening(f32::from_bits(cache_key.font_size_bits), color)
+                            }
+                            _ => 0.0,
+                        },
+                        glyph_uv: [glyph_x, glyph_y],
+                        glyph_dim,
                     });
                 }
             }

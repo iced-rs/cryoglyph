@@ -6,6 +6,8 @@ struct VertexInput {
     @location(3) color: u32,
     @location(4) content_type_with_srgb: u32,
     @location(5) depth: f32,
+    @location(6) darkening: f32,
+    @location(7) glyph: vec4<u32>,
 }
 
 struct VertexOutput {
@@ -13,6 +15,9 @@ struct VertexOutput {
     @location(0) color: vec4<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) @interpolate(flat) content_type: u32,
+    // Unclipped glyph texels in the atlas, as min and max corners.
+    @location(3) @interpolate(flat) rect: vec4<i32>,
+    @location(4) @interpolate(flat) darkening: f32,
 };
 
 struct Params {
@@ -106,10 +111,39 @@ fn vs_main(in_vert: VertexInput) -> VertexOutput {
     }
 
     vert_output.content_type = content_type;
+    vert_output.rect = vec4<i32>(vec4<u32>(in_vert.glyph.xy, in_vert.glyph.xy + in_vert.glyph.zw));
+    vert_output.darkening = in_vert.darkening;
 
     vert_output.uv = vec2<f32>(uv) / vec2<f32>(dim);
 
     return vert_output;
+}
+
+fn mask(texel: vec2<i32>, rect: vec4<i32>) -> f32 {
+    if any(texel < rect.xy) || any(texel >= rect.zw) {
+        return 0.0;
+    }
+
+    return textureLoad(mask_atlas_texture, texel, 0).x;
+}
+
+// Grows the outline along the coverage gradient.
+fn darkened_coverage(in_frag: VertexOutput) -> f32 {
+    let texel = vec2<i32>(in_frag.uv * vec2<f32>(textureDimensions(mask_atlas_texture)));
+
+    if in_frag.darkening == 0.0 {
+        return mask(texel, in_frag.rect);
+    }
+
+    let dx = vec2<i32>(1, 0);
+    let dy = vec2<i32>(0, 1);
+
+    let gradient = length(vec2<f32>(
+        mask(texel + dx, in_frag.rect) - mask(texel - dx, in_frag.rect),
+        mask(texel + dy, in_frag.rect) - mask(texel - dy, in_frag.rect),
+    )) / 2.0;
+
+    return min(mask(texel, in_frag.rect) + in_frag.darkening * gradient, 1.0);
 }
 
 @fragment
@@ -119,7 +153,7 @@ fn fs_main(in_frag: VertexOutput) -> @location(0) vec4<f32> {
             return textureSampleLevel(color_atlas_texture, atlas_sampler, in_frag.uv, 0.0);
         }
         case 1u: {
-            return vec4<f32>(in_frag.color.rgb, in_frag.color.a * textureSampleLevel(mask_atlas_texture, atlas_sampler, in_frag.uv, 0.0).x);
+            return vec4<f32>(in_frag.color.rgb, in_frag.color.a * darkened_coverage(in_frag));
         }
         default: {
             return vec4<f32>(0.0);

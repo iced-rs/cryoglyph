@@ -61,6 +61,9 @@ pub(crate) struct GlyphToRender {
     color: u32,
     content_type_with_srgb: [u16; 2],
     depth: f32,
+    darkening: f32,
+    glyph_uv: [u16; 2],
+    glyph_dim: [u16; 2],
 }
 
 /// The screen resolution to use when rendering text.
